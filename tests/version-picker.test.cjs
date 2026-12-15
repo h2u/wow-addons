@@ -66,6 +66,27 @@ function setup() {
   return { $, context, prepared, accepted };
 }
 
+test('downgrade shows loading while waiting for releases and clears it on failure', async () => {
+  const { $, context } = setup();
+  const first = Promise.withResolvers();
+  context.window.inventory.releases = () => first.promise;
+  const pending = vm.runInContext("openVersions({ id: 'game', folder: 'Example' })", context);
+  assert.equal($('releases-loading').hidden, false);
+  assert.equal($('install-release').disabled, true);
+  first.resolve(await context.window.inventory.urlReleases());
+  await pending;
+  assert.equal($('releases-loading').hidden, true);
+  assert.equal($('release-choice').children.length, 1);
+
+  const next = Promise.withResolvers();
+  context.window.inventory.releases = () => next.promise;
+  const more = $('more-releases').onclick();
+  assert.equal($('releases-loading').hidden, false);
+  next.reject(new Error('Offline'));
+  await assert.rejects(more, /Offline/);
+  assert.equal($('releases-loading').hidden, true);
+});
+
 test('URL picker defaults to latest and does not download before confirmation', async () => {
   const { $, context, prepared } = setup();
   await vm.runInContext(

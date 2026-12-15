@@ -579,6 +579,7 @@ async function renderAbout() {
 async function renderDesktopSettings() {
   $('close-to-tray').checked = state.closeToTray;
   $('check-on-startup').checked = state.checkUpdatesOnStartup;
+  $('archive-limit').value = String(state.archiveLimitMiB);
   $('launch-at-login').disabled = true;
   const settings = await window.inventory.desktopSettings();
   $('launch-at-login').checked = settings.autostart;
@@ -602,6 +603,16 @@ for (const [id, key] of [
       }
     });
 }
+$('archive-limit').onchange = () =>
+  run('Saving settings…', async () => {
+    try {
+      state = await window.inventory.preferences({
+        archiveLimitMiB: Number($('archive-limit').value),
+      });
+    } finally {
+      $('archive-limit').value = String(state.archiveLimitMiB);
+    }
+  });
 $('launch-at-login').onchange = () =>
   run('Saving launch preference…', async () => {
     const enabled = $('launch-at-login').checked;
@@ -1237,7 +1248,7 @@ let releasePicker = null;
 async function openVersions(target) {
   releasePicker = { ...target, files: [], nextIndex: 0, installedFileId: null };
   $('release-choice').replaceChildren();
-  $('versions-summary').textContent = 'Loading compatible releases…';
+  $('versions-summary').textContent = target.folder || '';
   $('release-description').textContent = '';
   $('more-releases').hidden = true;
   $('install-release').disabled = true;
@@ -1248,6 +1259,7 @@ async function loadReleases() {
   const picker = releasePicker;
   if (!picker || picker.nextIndex === null) return;
   $('install-release').disabled = true;
+  $('releases-loading').hidden = false;
   await run('Loading compatible releases…', async () => {
     const result = picker.url
       ? await window.inventory.urlReleases(picker.id, picker.url, picker.nextIndex)
@@ -1289,12 +1301,10 @@ async function loadReleases() {
     );
     $('release-choice').value = previous || (picker.url ? 'latest' : '');
     $('more-releases').hidden = picker.nextIndex === null;
-    $('install-release').disabled = true;
-    $('release-description').textContent = picker.files.length
-      ? 'Choose the release you want to install.'
-      : 'No compatible releases on this page.';
+  }).finally(() => {
+    $('releases-loading').hidden = true;
   });
-  $('release-choice').onchange();
+  if (releasePicker === picker) $('release-choice').onchange();
 }
 $('more-releases').onclick = loadReleases;
 $('close-releases').onclick = () => $('versions-dialog').close();
@@ -1309,7 +1319,9 @@ $('release-choice').onchange = () => {
     ? 'Game versions: ' + f.gameVersions.join(', ') + ' · File #' + f.id
     : latest
       ? 'The latest compatible stable release will be installed.'
-      : '';
+      : releasePicker?.files.length
+        ? 'Choose the release you want to install.'
+        : '';
 };
 $('install-release').onclick = async () => {
   const picker = releasePicker,

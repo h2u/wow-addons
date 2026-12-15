@@ -270,6 +270,20 @@
           current location; after moving a portable copy, enable it again.
         </p>
         <p id="desktop-settings-status" class="small" role="status"></p>
+        <label for="archive-limit"
+          >Addon archive limit
+          <select id="archive-limit" class="full-input" aria-describedby="archive-limit-help">
+            <option value="256">256 MiB</option>
+            <option value="512">512 MiB</option>
+            <option value="1024">1 GiB (default)</option>
+            <option value="2048">2 GiB</option>
+            <option value="4096">4 GiB</option>
+          </select>
+        </label>
+        <p id="archive-limit-help" class="small">
+          Applies to both the ZIP and its total unpacked size for local imports and CurseForge
+          downloads. Each file inside the ZIP is limited to 64 MiB.
+        </p>
       </div>
       <label class="field-label" for="api-key">CurseForge API key</label>
       <div class="path-input">
@@ -467,8 +481,14 @@
       <span class="eyebrow">CURSEFORGE RELEASES</span>
       <h2>Choose version</h2>
       <p id="versions-summary"></p>
-      <label class="field-label" for="release-choice">Compatible releases · newest first</label
-      ><select id="release-choice" size="7" class="full-input" aria-label="Addon release"></select>
+      <label class="field-label" for="release-choice">Compatible releases · newest first</label>
+      <div class="release-list">
+        <select id="release-choice" size="7" class="full-input" aria-label="Addon release"></select>
+        <div id="releases-loading" role="status" hidden>
+          <span class="ph-icon ph-spinner-gap" aria-hidden="true"></span>
+          <strong>Loading compatible releases…</strong>
+        </div>
+      </div>
       <p id="release-description" class="small muted"></p>
       <p class="small">
         Installing replaces the package after making a backup. Future update checks still compare
