@@ -170,33 +170,31 @@ fn apply(target: &Path, pid: u32, hash: &str) -> Result<(), String> {
     fs::write(dir.join("finished"), b"").map_err(|e| e.to_string())?;
     result
 }
+#[cfg(windows)]
 pub fn helper_mode() -> bool {
     let args: Vec<_> = std::env::args_os().collect();
     if args.get(1).is_none_or(|s| s != "--apply-portable-update") {
         return false;
     }
-    #[cfg(windows)]
-    {
-        let result = if args.len() == 5 {
-            args[3]
-                .to_str()
-                .and_then(|s| s.parse::<u32>().ok())
-                .ok_or("Invalid parent process.".to_string())
-                .and_then(|pid| apply(Path::new(&args[2]), pid, &args[4].to_string_lossy()))
-        } else {
-            Err("Invalid portable updater arguments.".into())
-        };
-        if let Err(error) = result {
-            if cfg!(debug_assertions) && std::env::var_os("WOW_ADDONS_TEST_DATA").is_some() {
-                eprintln!("Portable update test: {error}");
-                return true;
-            }
-            rfd::MessageDialog::new()
-                .set_title("WoW Addons update")
-                .set_description(error)
-                .set_level(rfd::MessageLevel::Error)
-                .show();
+    let result = if args.len() == 5 {
+        args[3]
+            .to_str()
+            .and_then(|s| s.parse::<u32>().ok())
+            .ok_or("Invalid parent process.".to_string())
+            .and_then(|pid| apply(Path::new(&args[2]), pid, &args[4].to_string_lossy()))
+    } else {
+        Err("Invalid portable updater arguments.".into())
+    };
+    if let Err(error) = result {
+        if cfg!(debug_assertions) && std::env::var_os("WOW_ADDONS_TEST_DATA").is_some() {
+            eprintln!("Portable update test: {error}");
+            return true;
         }
+        rfd::MessageDialog::new()
+            .set_title("WoW Addons update")
+            .set_description(error)
+            .set_level(rfd::MessageLevel::Error)
+            .show();
     }
     true
 }

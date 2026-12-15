@@ -45,6 +45,7 @@ Local scanning, ZIP imports and cached images work without a key. Online feature
 
 - Install the latest compatible stable release from a CurseForge project URL, or a specific release from its file URL.
 - Drag one ZIP onto the app to install into the selected client. Existing folders require **Cancel / Reinstall** confirmation.
+- **Settings → Addon archive limit** sets the maximum size of both the ZIP and its unpacked contents for local imports and CurseForge downloads. The default is **1 GiB**, with options from 256 MiB to 4 GiB. Each file inside the archive is limited to 64 MiB.
 - Check updates per addon or for the whole library, then use **Update All**.
 - **⋯ → Downgrade…** lists compatible Stable, Beta and Alpha releases. Load older pages on demand.
 - Open the addon folder or CurseForge page, reinstall from ZIP, refresh an icon, or remove the package.

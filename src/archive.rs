@@ -9,7 +9,54 @@ use std::{
 };
 use zip::ZipArchive;
 
-const TOTAL_LIMIT: u64 = 512 * 1024 * 1024;
+const MIB: u64 = 1024 * 1024;
+const FILE_LIMIT: u64 = 64 * MIB;
+
+#[derive(Clone, Copy)]
+pub(crate) struct ArchiveLimit(u64);
+
+impl ArchiveLimit {
+    pub const DEFAULT: Self = Self(1024);
+
+    pub fn from_mib(value: u64) -> Option<Self> {
+        match value {
+            256 | 512 | 1024 | 2048 | 4096 => Some(Self(value)),
+            _ => None,
+        }
+    }
+
+    pub fn mib(self) -> u64 {
+        self.0
+    }
+
+    pub fn check_zip_size(self, bytes: u64) -> Result<(), String> {
+        if bytes > self.0 * MIB {
+            return Err(self.exceeded("ZIP"));
+        }
+        Ok(())
+    }
+
+    fn exceeded(self, kind: &str) -> String {
+        format!(
+            "{kind} exceeds the {} MiB archive limit. You can change it in Settings.",
+            self.0
+        )
+    }
+
+    fn add_entry_size(self, total: u64, size: u64) -> Result<u64, String> {
+        if size > FILE_LIMIT {
+            return Err(format!(
+                "A ZIP entry exceeds the {} MiB per-file limit.",
+                FILE_LIMIT / MIB
+            ));
+        }
+        total
+            .checked_add(size)
+            .filter(|&n| n <= self.0 * MIB)
+            .ok_or_else(|| self.exceeded("Unpacked ZIP"))
+    }
+}
+
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Package {
@@ -107,6 +154,7 @@ fn compatible(interface: &str, family: u32) -> bool {
 fn analyze(
     root: &Path,
     archive: &mut ZipArchive<fs::File>,
+    limit: ArchiveLimit,
 ) -> Result<(Plan, Vec<Entry>, Vec<String>), String> {
     super::installation(root)?;
     if archive.len() > 20000 {
@@ -126,12 +174,7 @@ fn analyze(
         if !paths.insert(parts.join("/").to_lowercase()) {
             return Err("Archive contains duplicate or case-conflicting paths".into());
         }
-        total = total
-            .checked_add(file.size())
-            .ok_or("Archive is too large")?;
-        if total > TOTAL_LIMIT || file.size() > 64 * 1024 * 1024 {
-            return Err("Archive exceeds extraction limits".into());
-        }
+        total = limit.add_entry_size(total, file.size())?;
         if !file.is_dir()
             && parts
                 .last()
@@ -275,17 +318,22 @@ fn analyze(
 }
 type OpenedArchive = (ZipArchive<fs::File>, Plan, Vec<Entry>, Vec<String>);
 
-fn open(root: &Path, zip: &Path) -> Result<OpenedArchive, String> {
-    if fs::metadata(zip).map_err(|e| e.to_string())?.len() > 256 * 1024 * 1024 {
-        return Err("ZIP exceeds 256 MB".into());
-    }
+fn open(root: &Path, zip: &Path, limit: ArchiveLimit) -> Result<OpenedArchive, String> {
+    limit.check_zip_size(fs::metadata(zip).map_err(|e| e.to_string())?.len())?;
     let mut archive = ZipArchive::new(fs::File::open(zip).map_err(|e| e.to_string())?)
         .map_err(|e| format!("Invalid ZIP: {e}"))?;
-    let (plan, entries, prefix) = analyze(root, &mut archive)?;
+    let (plan, entries, prefix) = analyze(root, &mut archive, limit)?;
     Ok((archive, plan, entries, prefix))
 }
 pub fn inspect(root: &Path, zip: &Path) -> Result<serde_json::Value, String> {
-    let (_, plan, _, _) = open(root, zip)?;
+    inspect_with_limit(root, zip, ArchiveLimit::DEFAULT)
+}
+pub(crate) fn inspect_with_limit(
+    root: &Path,
+    zip: &Path,
+    limit: ArchiveLimit,
+) -> Result<serde_json::Value, String> {
+    let (_, plan, _, _) = open(root, zip, limit)?;
     serde_json::to_value(plan).map_err(|e| e.to_string())
 }
 fn copy_dir(source: &Path, dest: &Path) -> Result<(), String> {
@@ -417,7 +465,15 @@ fn exchange(
     Ok(())
 }
 pub fn install(root: &Path, zip: &Path, backup: &Path) -> Result<serde_json::Value, String> {
-    let (mut archive, plan, entries, prefix) = open(root, zip)?;
+    install_with_limit(root, zip, backup, ArchiveLimit::DEFAULT)
+}
+pub(crate) fn install_with_limit(
+    root: &Path,
+    zip: &Path,
+    backup: &Path,
+    limit: ArchiveLimit,
+) -> Result<serde_json::Value, String> {
+    let (mut archive, plan, entries, prefix) = open(root, zip, limit)?;
     let folders: Vec<String> = plan.packages.iter().map(|p| p.folder.clone()).collect();
     let stage = stage(root)?;
     let new = stage.join("new");
@@ -500,6 +556,30 @@ mod tests {
             z.write_all(s.as_bytes()).unwrap();
         }
         z.finish().unwrap();
+    }
+    #[test]
+    fn allows_large_map_archives_and_enforces_each_size_limit() {
+        // OpenMap v0.8.15 for Forever, without a 605 MiB test fixture.
+        let limit = ArchiveLimit::DEFAULT;
+        limit.check_zip_size(238_462_782).unwrap();
+        assert_eq!(
+            limit.add_entry_size(628_897_739, 5_593_604).unwrap(),
+            634_491_343
+        );
+        assert!(ArchiveLimit::from_mib(512)
+            .unwrap()
+            .add_entry_size(628_897_739, 5_593_604)
+            .is_err());
+        for mib in [256, 512, 1024, 2048, 4096] {
+            let limit = ArchiveLimit::from_mib(mib).unwrap();
+            let bytes = mib * MIB;
+            limit.check_zip_size(bytes).unwrap();
+            assert!(limit.check_zip_size(bytes + 1).is_err());
+            assert_eq!(limit.add_entry_size(0, FILE_LIMIT).unwrap(), FILE_LIMIT);
+            assert!(limit.add_entry_size(0, FILE_LIMIT + 1).is_err());
+            assert_eq!(limit.add_entry_size(bytes - 1, 1).unwrap(), bytes);
+            assert!(limit.add_entry_size(bytes, 1).is_err());
+        }
     }
     #[test]
     fn installs_large_database_toc_and_scans_its_metadata() {

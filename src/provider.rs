@@ -1,4 +1,5 @@
 use crate::grouping::{list, text};
+use crate::inventory::archive::ArchiveLimit;
 use md5::Md5;
 use reqwest::blocking::{Client, Response};
 use serde_json::{json, Value};
@@ -280,10 +281,11 @@ impl Provider {
         }
         Err("Too many download redirects.".into())
     }
-    pub fn download(
+    pub(crate) fn download(
         &self,
         selection: &Value,
         dir: &Path,
+        limit: ArchiveLimit,
         progress: &dyn Fn(String),
     ) -> Result<Option<PathBuf>> {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -309,10 +311,7 @@ impl Provider {
             return Ok(None);
         }
         let expected = file["fileLength"].as_u64().unwrap_or(0);
-        let limit = 256 * 1024 * 1024;
-        if expected > limit || response.content_length().unwrap_or(0) > limit {
-            return Err("Archive exceeds 256 MB.".into());
-        }
+        limit.check_zip_size(expected.max(response.content_length().unwrap_or(0)))?;
         let temp = dir.join(format!(".download-{}.zip", uuid::Uuid::new_v4()));
         let outcome = (|| {
             let mut output = fs::OpenOptions::new()
@@ -331,9 +330,7 @@ impl Provider {
                     break;
                 }
                 count += n as u64;
-                if count > limit {
-                    return Err("Archive exceeds 256 MB.".into());
-                }
+                limit.check_zip_size(count)?;
                 if header.len() < 4 {
                     header.extend_from_slice(&buffer[..n.min(4 - header.len())]);
                 }
@@ -487,7 +484,7 @@ pub fn assess(
         "reason": "The installed release file is unknown and version labels cannot be compared reliably.",
     })
 }
-pub fn hashes(path: &Path) -> Result<Value> {
+pub(crate) fn hashes(path: &Path, limit: ArchiveLimit) -> Result<Value> {
     let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
     let (mut a, mut b, mut c) = (Sha256::new(), Sha1::new(), Md5::new());
     let mut buffer = [0u8; 65536];
@@ -497,10 +494,8 @@ pub fn hashes(path: &Path) -> Result<Value> {
         if n == 0 {
             break;
         }
-        count += n;
-        if count > 256 * 1024 * 1024 {
-            return Err("ZIP exceeds 256 MB.".into());
-        }
+        count += n as u64;
+        limit.check_zip_size(count)?;
         a.update(&buffer[..n]);
         b.update(&buffer[..n]);
         c.update(&buffer[..n]);

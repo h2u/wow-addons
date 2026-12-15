@@ -1,6 +1,7 @@
 use crate::{
     grouping::{self, list, text},
     images, inventory,
+    inventory::archive::{self, ArchiveLimit},
     provider::{self, Provider},
 };
 use serde_json::{json, Value};
@@ -28,6 +29,7 @@ pub fn defaults() -> Value {
         "schemaVersion": 1,
         "closeToTray": true,
         "checkUpdatesOnStartup": true,
+        "archiveLimitMiB": ArchiveLimit::DEFAULT.mib(),
         "games": [],
         "selectedId": null,
         "columns": ["addon","version"],
@@ -44,6 +46,12 @@ pub fn defaults() -> Value {
 }
 fn folder_name(s: &str) -> bool {
     !s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\\', ':'])
+}
+fn archive_limit(state: &Value) -> ArchiveLimit {
+    state["archiveLimitMiB"]
+        .as_u64()
+        .and_then(ArchiveLimit::from_mib)
+        .unwrap_or(ArchiveLimit::DEFAULT)
 }
 fn validate(mut state: Value) -> Result<Value> {
     if state["schemaVersion"] != 1 || !state["games"].is_array() {
@@ -65,6 +73,7 @@ fn validate(mut state: Value) -> Result<Value> {
             state[key] = defaults()[key].clone();
         }
     }
+    state["archiveLimitMiB"] = json!(archive_limit(&state).mib());
     for key in ["bindings", "packages", "updates", "archives"] {
         if !state[key].is_object() {
             state[key] = json!({});
@@ -654,22 +663,21 @@ impl Service {
         let dir = self.dir.join("archives");
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let temp = dir.join(format!(".import-{}.zip", uuid::Uuid::new_v4()));
-        if fs::metadata(input).map_err(|e| e.to_string())?.len() > 256 * 1024 * 1024 {
-            return Err("ZIP exceeds 256 MB.".into());
-        }
+        let limit = archive_limit(&self.state);
+        limit.check_zip_size(fs::metadata(input).map_err(|e| e.to_string())?.len())?;
         fs::copy(input, &temp).map_err(|e| e.to_string())?;
         let outcome = (|| {
-            let hashes = provider::hashes(&temp)?;
+            let hashes = provider::hashes(&temp, limit)?;
             let digest = text(&hashes, "sha256").to_string();
             let archive = dir.join(format!("{digest}.zip"));
             if !archive.exists() {
                 fs::rename(&temp, &archive).map_err(|e| e.to_string())?;
             }
             self.stage("Checking ZIP compatibility…");
-            let plan = inventory::run(
-                "inspect-zip",
-                text(&current["installation"], "root"),
-                &[archive.to_string_lossy().into_owned()],
+            let plan = archive::inspect_with_limit(
+                Path::new(text(&current["installation"], "root")),
+                &archive,
+                limit,
             )?;
             if source.is_null() {
                 for r in &self.remote {
@@ -716,6 +724,7 @@ impl Service {
         if let Some(archive) = self.provider.download(
             &selected,
             &self.dir.join("archives"),
+            archive_limit(&self.state),
             self.progress.as_ref(),
         )? {
             self.prepare_archive(id, &archive.to_string_lossy(), selected["source"].clone())
@@ -742,11 +751,8 @@ impl Service {
         if text(&current["installation"], "root") != p.root {
             return Err("Game profile changed.".into());
         }
-        let fresh = inventory::run(
-            "inspect-zip",
-            &p.root,
-            &[p.archive.to_string_lossy().into_owned()],
-        )?;
+        let limit = archive_limit(&self.state);
+        let fresh = archive::inspect_with_limit(Path::new(&p.root), &p.archive, limit)?;
         for folder in list(&fresh["packages"])
             .into_iter()
             .chain(list(&fresh["skipped"]))
@@ -766,14 +772,8 @@ impl Service {
             uuid::Uuid::new_v4()
         ));
         self.stage("Backing up and installing addon folders…");
-        let installed = inventory::run(
-            "install-zip",
-            &p.root,
-            &[
-                p.archive.to_string_lossy().into_owned(),
-                backup.to_string_lossy().into_owned(),
-            ],
-        )?;
+        let installed =
+            archive::install_with_limit(Path::new(&p.root), &p.archive, &backup, limit)?;
         self.scan(&p.id)?;
         let game = self.game(&p.id)?;
         self.state["packages"][&p.id] = grouping::record(
@@ -911,7 +911,11 @@ impl Service {
                     digest
                         .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()))
                         .and_then(|d| {
-                            provider::hashes(&self.dir.join(format!("archives/{d}.zip"))).ok()
+                            provider::hashes(
+                                &self.dir.join(format!("archives/{d}.zip")),
+                                archive_limit(&self.state),
+                            )
+                            .ok()
                         })
                         .unwrap_or(Value::Null)
                 } else {
@@ -1198,6 +1202,7 @@ impl Service {
                     "sort",
                     "closeToTray",
                     "checkUpdatesOnStartup",
+                    "archiveLimitMiB",
                 ] {
                     if data.get(field).is_some() {
                         self.state[field] = data[field].clone();
@@ -1461,6 +1466,7 @@ mod tests {
         let p = temp();
         let mut old = defaults();
         old.as_object_mut().unwrap().remove("closeToTray");
+        old.as_object_mut().unwrap().remove("archiveLimitMiB");
         old["checkUpdatesOnStartup"] = json!("invalid");
         atomic(
             &p.join("inventory.json"),
@@ -1474,9 +1480,13 @@ mod tests {
         .unwrap();
         assert_eq!(s.state["closeToTray"], true);
         assert_eq!(s.state["checkUpdatesOnStartup"], true);
+        assert_eq!(s.state["archiveLimitMiB"], 1024);
+        s.dispatch("preferences", &[json!({"archiveLimitMiB": 999999})])
+            .unwrap();
+        assert_eq!(s.state["archiveLimitMiB"], 1024);
         s.dispatch(
             "preferences",
-            &[json!({"closeToTray":false,"checkUpdatesOnStartup":false})],
+            &[json!({"closeToTray":false,"checkUpdatesOnStartup":false,"archiveLimitMiB":2048})],
         )
         .unwrap();
         s.dispatch("preferences", &[json!({"columns":["addon","folder"]})])
@@ -1484,6 +1494,7 @@ mod tests {
         let s = Service::new(p.clone(), std::sync::Arc::new(|_| {})).unwrap();
         assert_eq!(s.state["closeToTray"], false);
         assert_eq!(s.state["checkUpdatesOnStartup"], false);
+        assert_eq!(s.state["archiveLimitMiB"], 2048);
         fs::remove_dir_all(p).unwrap();
     }
 

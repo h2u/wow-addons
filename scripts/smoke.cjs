@@ -49,6 +49,27 @@ let app, profile;
   );
   await wait('!working && document.getElementById("binding-status").textContent.includes("saved")');
   await evaluate('document.getElementById("details-dialog").close()');
+  // Hold a release request open to verify the animation inside the modal without network access.
+  await evaluate(`
+    window.realReleases = window.inventory.releases;
+    window.inventory.releases = () => new Promise(resolve => { window.finishReleases = resolve; });
+    document.querySelector("[data-actions=Bagnon]").click();
+    document.querySelector("[data-action=downgrade]").click();
+  `);
+  assert.equal(
+    await evaluate(`
+      document.getElementById("versions-dialog").open &&
+      document.getElementById("releases-loading").offsetHeight > 0 &&
+      getComputedStyle(document.querySelector("#releases-loading .ph-icon")).animationName === "spin"
+    `),
+    true,
+  );
+  await evaluate(`
+    window.inventory.releases = window.realReleases;
+    window.finishReleases({name:"Bagnon",flavor:"Forever",nextIndex:null,files:[]});
+  `);
+  await wait('!working && document.getElementById("releases-loading").hidden');
+  await evaluate('document.getElementById("close-releases").click()');
   await fs.writeFile(input, zip(files('2.0.0')));
   await evaluate('importArchive(' + JSON.stringify(input) + ')');
   await wait('document.getElementById("import-dialog").open');
@@ -70,6 +91,11 @@ let app, profile;
   assert.equal((await evaluate('await window.inventory.keyStatus()')).saved, true);
   // Keep the cached-startup scenario offline despite its saved synthetic API key.
   assert.equal(await evaluate('document.getElementById("check-on-startup").checked'), true);
+  assert.equal(await evaluate('document.getElementById("archive-limit").value'), '1024');
+  await evaluate(
+    'document.getElementById("archive-limit").value="2048";document.getElementById("archive-limit").dispatchEvent(new Event("change"))',
+  );
+  await wait('!working && state.archiveLimitMiB===2048');
   await evaluate('document.getElementById("check-on-startup").click()');
   await wait('!working && state.checkUpdatesOnStartup===false');
   const saved = await fs.readFile(path.join(profile, 'inventory.json'), 'utf8');
@@ -79,6 +105,7 @@ let app, profile;
   assert.equal(await app.evaluate('state.checkUpdatesOnStartup'), false);
   await app.evaluate('document.getElementById("settings").click()');
   assert.equal(await app.evaluate('document.getElementById("check-on-startup").checked'), false);
+  assert.equal(await app.evaluate('document.getElementById("archive-limit").value'), '2048');
   await app.evaluate('document.getElementById("settings-dialog").close()');
   assert.equal(await fs.readFile(path.join(profile, 'inventory.json'), 'utf8'), saved);
   await app.evaluate(
@@ -87,6 +114,12 @@ let app, profile;
   assert.equal(
     await app.evaluate('document.querySelectorAll("#remove-folders .import-package").length'),
     2,
+  );
+  assert.equal(
+    await app.evaluate(
+      'getComputedStyle(document.querySelector("#remove-folders .import-package:last-child")).borderBottomWidth',
+    ),
+    '0px',
   );
   await app.evaluate('document.getElementById("confirm-remove").click()');
   await app.wait('!working && selected().addons.length===0');

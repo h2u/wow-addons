@@ -1222,7 +1222,8 @@ textarea,
 .table-region .table-container {
   height: 100%;
 }
-#table-loading {
+#table-loading,
+#releases-loading {
   position: absolute;
   inset: 0;
   z-index: 4;
@@ -1235,7 +1236,8 @@ textarea,
   backdrop-filter: blur(2px);
   font-size: 13px;
 }
-#table-loading > .ph-icon {
+#table-loading > .ph-icon,
+#releases-loading > .ph-icon {
   width: 27px;
   height: 27px;
   flex-basis: 27px;
@@ -1315,8 +1317,10 @@ textarea,
   justify-content: space-between;
   gap: 15px;
   padding: 11px;
-  border-bottom: 1px solid var(--line);
   font-size: 12px;
+}
+.import-package + .import-package {
+  border-top: 1px solid var(--line);
 }
 .import-package > span {
   color: var(--muted);
@@ -1708,7 +1712,14 @@ td {
 #versions-dialog {
   width: min(680px, calc(100vw - 48px));
 }
+.release-list {
+  position: relative;
+}
+#releases-loading {
+  border-radius: 6px;
+}
 #release-choice {
+  display: block;
   min-height: 220px;
   padding: 8px;
 }
@@ -1769,6 +1780,12 @@ td {
 }
 .app-preferences p {
   margin: 0;
+}
+#archive-limit {
+  flex: 0 0 160px;
+}
+#desktop-settings-status:empty {
+  display: none;
 }
 
 .app-update-banner {
